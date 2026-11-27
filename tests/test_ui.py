@@ -1,6 +1,8 @@
-"""UI routing tests: the model and EDGAR are faked, no socket is opened."""
-from finagent import agent, report, ui
+"""UI routing tests: Redis, Celery and the model are faked, no socket is opened."""
+from finagent import evidence, jobs, report, ui
 from finagent.agent import AgentResult
+
+RUN = 'a' * 32
 
 
 def test_home_page_has_both_forms():
@@ -8,30 +10,61 @@ def test_home_page_has_both_forms():
     assert status == 200 and 'action="/ask"' in page and 'action="/report"' in page
 
 
-def test_ask_runs_the_agent_and_shows_the_evidence(monkeypatch):
-    asked = []
-    monkeypatch.setattr(agent, 'run', lambda q: asked.append(q) or AgentResult(answer='No data.'))
+def test_ask_queues_the_question_and_returns_a_waiting_page(monkeypatch):
+    queued = []
+    monkeypatch.setattr(jobs, 'submit', lambda q: queued.append(q) or RUN)
     status, page = ui.respond('POST', '/ask', {'question': '  Apple revenue?  '})
-    assert status == 200 and asked == ['Apple revenue?']
-    assert '<h1>Apple revenue?</h1>' in page and 'No data.' in page
+    assert status == 202 and queued == ['Apple revenue?']
+    assert f'url=/runs/{RUN}' in page and 'refresh' in page
 
 
 def test_ask_must_be_a_post_so_a_link_cannot_spend_the_api_key(monkeypatch):
-    monkeypatch.setattr(agent, 'run', lambda q: 1 / 0)
+    monkeypatch.setattr(jobs, 'submit', lambda q: 1 / 0)
     assert ui.respond('GET', '/ask', {'question': 'Apple revenue?'})[0] == 404
 
 
-def test_empty_question_is_not_sent_to_the_model(monkeypatch):
-    monkeypatch.setattr(agent, 'run', lambda q: 1 / 0)
+def test_empty_question_is_not_queued(monkeypatch):
+    monkeypatch.setattr(jobs, 'submit', lambda q: 1 / 0)
     assert ui.respond('POST', '/ask', {'question': '   '})[0] == 404
 
 
-def test_agent_failure_is_shown_not_raised(monkeypatch):
-    def boom(question):
-        raise RuntimeError('no API key')
-    monkeypatch.setattr(agent, 'run', boom)
+def test_queue_failure_is_shown_not_raised(monkeypatch):
+    def down(question):
+        raise ConnectionError('redis is down')
+    monkeypatch.setattr(jobs, 'submit', down)
     status, page = ui.respond('POST', '/ask', {'question': 'Apple revenue?'})
+    assert status == 500 and 'ConnectionError: redis is down' in page
+
+
+def test_queued_run_keeps_the_page_refreshing(monkeypatch):
+    monkeypatch.setattr(jobs, 'status', lambda run_id: {'status': 'running'})
+    status, page = ui.respond('GET', f'/runs/{RUN}', {})
+    assert status == 202 and 'refresh' in page and 'being researched' in page
+
+
+def test_finished_run_shows_its_evidence(monkeypatch):
+    ev = evidence.build('Apple revenue?', AgentResult(answer='No data.'))
+    monkeypatch.setattr(jobs, 'status', lambda run_id: {'status': 'done', 'evidence': ev})
+    status, page = ui.respond('GET', f'/runs/{RUN}', {})
+    assert status == 200 and '<h1>Apple revenue?</h1>' in page and 'No data.' in page
+    assert 'refresh' not in page
+
+
+def test_failed_run_shows_its_error(monkeypatch):
+    monkeypatch.setattr(jobs, 'status',
+                        lambda run_id: {'status': 'failed', 'error': 'RuntimeError: no API key'})
+    status, page = ui.respond('GET', f'/runs/{RUN}', {})
     assert status == 500 and 'RuntimeError: no API key' in page
+
+
+def test_unknown_run_is_404(monkeypatch):
+    monkeypatch.setattr(jobs, 'status', lambda run_id: None)
+    assert ui.respond('GET', f'/runs/{RUN}', {})[0] == 404
+
+
+def test_run_id_must_look_like_a_run_id(monkeypatch):
+    monkeypatch.setattr(jobs, 'status', lambda run_id: 1 / 0)
+    assert ui.respond('GET', '/runs/../../etc', {})[0] == 404
 
 
 def test_report_page_links_sources_and_shows_expressions(monkeypatch):

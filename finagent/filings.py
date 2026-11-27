@@ -140,8 +140,7 @@ def load(ticker, year):
                 for item, body in split_sections(lines).items()}
     filing = {'ticker': ticker, **filing, 'fiscal_year': year,
               'text': '\n'.join(lines), 'sections': sections}
-    edgar.CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cached.write_text(json.dumps(filing))
+    edgar.write_cache(cached, json.dumps(filing))
     return filing
 
 

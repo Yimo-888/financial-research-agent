@@ -75,3 +75,14 @@ def test_lookup_prefers_exact_ticker(monkeypatch):
     monkeypatch.setattr(edgar, '_get_json', lambda url, name: tickers)
     assert edgar.lookup_company('aapl')[0]['name'] == 'Apple Inc.'
     assert [m['ticker'] for m in edgar.lookup_company('apple')] == ['APLE', 'AAPL']
+
+
+def test_cache_write_leaves_only_the_finished_file(tmp_path):
+    edgar.write_cache(tmp_path / 'facts.json', '{"a": 1}')
+    assert sorted(p.name for p in tmp_path.iterdir()) == ['facts.json']
+
+
+def test_cache_write_replaces_an_older_file(tmp_path):
+    edgar.write_cache(tmp_path / 'facts.json', '{"a": 1}')
+    edgar.write_cache(tmp_path / 'facts.json', '{"a": 2}')
+    assert (tmp_path / 'facts.json').read_text() == '{"a": 2}'

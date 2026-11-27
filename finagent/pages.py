@@ -66,10 +66,10 @@ label { display:grid; gap:4px; font-size:.875rem; color:var(--soft); }
 _esc = html.escape
 
 
-def _layout(title, body):
+def _layout(title, body, head=''):
     return (f'<!doctype html><html lang="en"><head><meta charset="utf-8">'
             f'<meta name="viewport" content="width=device-width, initial-scale=1">'
-            f'<title>{_esc(title)}</title><style>{CSS}</style></head>'
+            f'<title>{_esc(title)}</title>{head}<style>{CSS}</style></head>'
             f'<body><main>{body}</main></body></html>')
 
 
@@ -291,6 +291,17 @@ def report_page(rep):
         f'{"".join(rows)}</table></div>'
         f'<div class="card"><h2>Calculations and gaps</h2><ul>{"".join(notes)}</ul></div>'
         f'<div class="card">{REPORT_FORM.format(tickers=_esc(tickers), year=rep["year"])}</div>'))
+
+
+def pending_page(run_id, status):
+    """A run still in the background. The page reloads itself until it is done,
+    and the link lets the visitor leave and ask something else meanwhile."""
+    return _layout('Working…', (
+        f'<p class="soft"><a href="/">← New question</a></p><h1>Working on it</h1>'
+        f'<div class="card"><p>Your question is {"waiting for a worker" if status == "queued" else "being researched"}. '
+        f'This page refreshes itself; the answer will appear here when it is ready.</p>'
+        f'<p class="soft">Run {_esc(run_id)} · you can also <a href="/runs/{_esc(run_id)}">check it now</a>.</p></div>'),
+        head=f'<meta http-equiv="refresh" content="3;url=/runs/{_esc(run_id)}">')
 
 
 def home_page(error=''):

@@ -78,13 +78,22 @@ def fetch(url):
     return resp
 
 
+def write_cache(path, text):
+    """Write a cache file by renaming a finished temp file over it. Several
+    Celery workers can write the same cache at once; a reader must never see
+    half of a JSON file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f'{path.name}.{os.getpid()}.tmp')
+    tmp.write_text(text)
+    os.replace(tmp, path)
+
+
 def _get_json(url, cache_name):
     cached = CACHE_DIR / cache_name
     if cached.exists():
         return json.loads(cached.read_text())
     data = fetch(url).json()
-    CACHE_DIR.mkdir(parents=True, exist_ok=True)
-    cached.write_text(json.dumps(data))
+    write_cache(cached, json.dumps(data))
     return data
 
 

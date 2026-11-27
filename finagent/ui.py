@@ -12,8 +12,21 @@ import re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
-from . import agent, evidence, report
-from .pages import evidence_page, home_page, report_page
+from . import evidence, jobs, report
+from .pages import evidence_page, home_page, pending_page, report_page
+
+RUN_PATH = re.compile(r'/runs/([0-9a-f]{32})')
+
+
+def _run_page(run_id):
+    record = jobs.status(run_id)
+    if record is None:
+        return 404, home_page('Unknown run. It may have expired (runs are kept for a week).')
+    if record['status'] in ('queued', 'running'):
+        return 202, pending_page(run_id, record['status'])
+    if record['status'] == 'failed':
+        return 500, home_page(f'The run failed: {record["error"]}')
+    return 200, evidence_page(record['evidence'])
 
 
 def respond(method, path, form):
@@ -22,8 +35,10 @@ def respond(method, path, form):
         if (method, path) == ('GET', '/'):
             return 200, home_page()
         if (method, path) == ('POST', '/ask') and form.get('question', '').strip():
-            question = form['question'].strip()
-            return 200, evidence_page(evidence.build(question, agent.run(question)))
+            # Queued, not run here: the page refreshes until the worker is done.
+            return 202, pending_page(jobs.submit(form['question'].strip()), 'queued')
+        if method == 'GET' and (m := RUN_PATH.fullmatch(path)):
+            return _run_page(m[1])
         if (method, path) == ('GET', '/report') and form.get('tickers') and form.get('year'):
             tickers = re.findall(r'[A-Za-z.\-]+', form['tickers'])
             return 200, report_page(report.build(tickers, int(form['year'])))

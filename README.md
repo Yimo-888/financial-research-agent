@@ -116,8 +116,13 @@ $ python -m finagent.report KO PEP --year 2023
 ## Evidence UI
 
 ```
+redis-server                                   # once, in its own terminal
+celery -A finagent.jobs worker --concurrency=4  # in its own terminal
 python -m finagent.ui          # http://127.0.0.1:8000
 ```
+
+A question is queued and answered by the worker, so the page stays free while
+it runs; the page refreshes itself until the answer is ready.
 
 Ask a question and get the answer next to its research trail (screenshot
 above). Each number, quote and citation in the answer is a link to the tool
@@ -208,6 +213,8 @@ pip install -r requirements.txt
 cp .env.example .env          # add ANTHROPIC_API_KEY and SEC_USER_AGENT
 python -m finagent -v "How much did NVIDIA's revenue grow from fiscal 2023 to 2024?"
 python -m finagent.report AAPL MSFT GOOGL --year 2023
+redis-server                   # needed by the web UI
+celery -A finagent.jobs worker --concurrency=4
 python -m finagent.ui
 pytest                        # offline: fixture data and a scripted fake model
 ```
@@ -375,8 +382,12 @@ $ python -m finagent.report KO PEP --year 2023
 ### 证据界面
 
 ```
+redis-server                                   # 启动一次，独占一个终端
+celery -A finagent.jobs worker --concurrency=4  # 独占一个终端
 python -m finagent.ui          # http://127.0.0.1:8000
 ```
+
+提问后由 worker 在后台完成，页面不会被占住；答案好了页面会自动刷新。
 
 提出问题后，答案与研究过程并排显示（见本文开头的截图）。答案中的每个数字、
 引文和段落引用都是指向对应工具调用的链接；没有依据的内容显示为红色。被护栏
@@ -457,6 +468,8 @@ pip install -r requirements.txt
 cp .env.example .env          # 填入 ANTHROPIC_API_KEY 和 SEC_USER_AGENT
 python -m finagent -v "How much did NVIDIA's revenue grow from fiscal 2023 to 2024?"
 python -m finagent.report AAPL MSFT GOOGL --year 2023
+redis-server                   # 网页界面需要
+celery -A finagent.jobs worker --concurrency=4
 python -m finagent.ui
 pytest                        # 离线运行：使用测试夹具数据和脚本化的假模型
 ```

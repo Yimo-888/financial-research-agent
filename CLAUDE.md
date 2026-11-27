@@ -55,7 +55,9 @@ Every change ships with tests, and `pytest` must pass before a task is done.
 ./venv/bin/python -m evals.run_eval            # full eval (needs .env)
 ./venv/bin/python -m evals.run_eval --ablation no-guardrail   # also no-calculator, no-retrieval
 ./venv/bin/python -m finagent.report AAPL MSFT --year 2023    # no model, SEC only
-./venv/bin/python -m finagent.ui               # evidence UI on localhost:8000
+./venv/bin/python -m finagent.ui               # evidence UI on localhost:8000 (needs Redis + worker)
+redis-server                                   # queue and run store for the UI
+./venv/bin/celery -A finagent.jobs worker --concurrency=4   # agent runs in the background
 ```
 
 ## Layout
@@ -72,7 +74,8 @@ finagent/agent.py        loop: MAX_STEPS=10 model calls, MAX_REVISIONS=1; ablati
 finagent/report.py       comparison table (no model); CLI
 finagent/evidence.py     answer spans → backing tool call (data for the UI)
 finagent/pages.py        HTML for the evidence and report pages (stdlib, no JS)
-finagent/ui.py           localhost http.server: POST /ask, GET /report
+finagent/jobs.py         Celery task per question; Redis holds the queue and results by run id
+finagent/ui.py           localhost http.server: POST /ask (queues), GET /runs/<id>, GET /report
 evals/questions.jsonl    question specs (types: value, growth, ratio, compare, refuse, text)
 evals/run_eval.py        computes ground truth, scores, ablations, writes evals/results/*.json
 tests/                   offline unit tests
@@ -106,6 +109,9 @@ Decisions worth knowing:
 - Ablations: `no-calculator` and `no-retrieval` also switch the revision
   round off, because the guardrail would only make the model delete what it
   can no longer verify.
+- Questions run as Celery tasks, one per question, so the page answers at once.
+  Redis is the queue and the run store. Tasks are not retried automatically:
+  a retry would run the whole agent again and pay for every Claude call twice.
 - The text eval checks quotes against the full 10-K text from EDGAR (the
   asked years plus any year the answer cites a passage from), independent of
   what the agent retrieved.
@@ -122,6 +128,8 @@ Open issues:
 - Section splitting needs "Item 1A."-style headings: INTC returns no
   sections; XOM resolves to a CIK with no 10-K data (financials empty too).
 - Paraphrased claims are not checked against the passage they cite.
+- The SEC rate limit (`edgar.fetch`) is per worker process: with N workers the
+  limit is not shared, so the total request rate can exceed the SEC's.
 - `companyfacts` and `submissions` caches never expire; delete `.cache/` to
   pick up new filings.
 
