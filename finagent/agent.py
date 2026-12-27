@@ -20,16 +20,10 @@ from .grounding import strip_grounded, ungrounded
 from .guardrails import untraced_numbers
 from .tools import TEXT_TOOLS, TOOL_SPECS, run_tool
 
-DEFAULT_MODEL = 'claude-opus-5-5'
+DEFAULT_MODEL = 'gpt-5.4-mini'
 MAX_STEPS = 10
 MAX_REVISIONS = 1
 MAX_TOKENS = 16000
-# Opus 5.5 always thinks; effort is the only depth control. Set explicitly so
-# a change in the model's default can't silently move the eval.
-EFFORT = 'medium'
-# If a safety classifier declines a request, the API re-runs it on Anthropic's
-# recommended fallback model instead of returning the refusal.
-BETAS = ['server-side-fallback-2026-07-01']
 
 CALCULATOR_RULE = """\
 - Compute every derived number (margins, growth, differences, conversions) with
@@ -93,13 +87,13 @@ class AgentResult:
     model_calls: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
-    stopped: str = 'answered'                       # or 'max_steps', 'refused'
+    stopped: str = 'answered'                       # or 'max_steps', 'refused', 'incomplete'
     drafts: list = field(default_factory=list)      # answers sent back for revision
 
 
-def _default_client():
-    from anthropic import Anthropic
-    return Anthropic()
+def default_client():
+    from openai import OpenAI
+    return OpenAI(timeout=60, max_retries=0)
 
 
 def default_model():
@@ -107,9 +101,24 @@ def default_model():
     return os.environ.get('AGENT_MODEL') or DEFAULT_MODEL
 
 
+def output_items(response):
+    """Keep the full output as JSON for subsequent requests."""
+    return [item if isinstance(item, dict) else item.model_dump(mode='json', exclude_none=True)
+            for item in response.output]
+
+
+def _arguments(raw):
+    # Invalid arguments go through the same validation as any other tool input.
+    try:
+        args = json.loads(raw)
+    except (ValueError, TypeError, RecursionError):
+        return None
+    return args if isinstance(args, dict) else None
+
+
 def run(question, client=None, model=None, max_steps=MAX_STEPS, on_step=None,
         calculator=True, text_tools=True, max_revisions=MAX_REVISIONS):
-    client = client or _default_client()
+    client = client or default_client()
     model = model or default_model()
     system = SYSTEM_PROMPT.format(
         calculator_rule=CALCULATOR_RULE if calculator else NO_CALCULATOR_RULE,
@@ -117,45 +126,53 @@ def run(question, client=None, model=None, max_steps=MAX_STEPS, on_step=None,
     tools = [t for t in TOOL_SPECS
              if (calculator or t['name'] != 'calculate')
              and (text_tools or t['name'] not in TEXT_TOOLS)]
-    messages = [{'role': 'user', 'content': question}]
+    inputs = [{'role': 'user', 'content': question}]
     result = AgentResult(answer='')
     revisions_left = max_revisions
 
     while result.model_calls < max_steps:
-        response = client.beta.messages.create(
-            model=model, max_tokens=MAX_TOKENS, system=system,
-            messages=messages, tools=tools, output_config={'effort': EFFORT},
-            betas=BETAS, fallbacks='default')
+        params = dict(model=model, max_output_tokens=MAX_TOKENS, instructions=system,
+                      input=inputs.copy(), tools=tools, store=False)
+        if model == DEFAULT_MODEL:
+            params['reasoning'] = {'effort': 'medium'}
+        response = client.responses.create(**params)
         result.model_calls += 1
         if response.usage:
             result.prompt_tokens += response.usage.input_tokens
             result.completion_tokens += response.usage.output_tokens
-        # Send the whole content back unchanged: thinking blocks only count
-        # if the next request carries them exactly as they arrived.
-        messages.append({'role': 'assistant', 'content': response.content})
-
-        if response.stop_reason == 'refusal':
+        # Replay all items, including reasoning, without relying on provider storage.
+        items = output_items(response)
+        inputs.extend(items)
+        parts = [part for item in items
+                 if item['type'] == 'message' and item.get('phase') != 'commentary'
+                 for part in item['content']]
+        if any(part['type'] == 'refusal' for part in parts):
             result.stopped = 'refused'
             result.answer = 'The model declined to answer this question.'
             return result
 
-        tool_uses = [b for b in response.content if b.type == 'tool_use']
-        if tool_uses:
-            tool_results = []
-            for tu in tool_uses:
-                output = run_tool(tu.name, tu.input)
-                step = {'tool': tu.name, 'arguments': tu.input, 'result': output}
+        calls = [item for item in items if item['type'] == 'function_call']
+        answer = ''.join(part['text'] for part in parts if part['type'] == 'output_text')
+        if response.status != 'completed' or not (calls or answer.strip()):
+            result.stopped = 'incomplete'
+            result.answer = 'The model stopped before completing its answer.'
+            return result
+
+        if calls:
+            for call in calls:
+                name, args = call['name'], _arguments(call['arguments'])
+                if name not in {t['name'] for t in tools}:
+                    output = {'error': 'tool not offered'}
+                else:
+                    output = run_tool(name, args)
+                step = {'tool': name, 'arguments': args, 'result': output}
                 result.steps.append(step)
                 if on_step:
                     on_step(step)
-                tool_results.append({'type': 'tool_result', 'tool_use_id': tu.id,
-                                     'content': json.dumps(output, default=str),
-                                     'is_error': 'error' in output})
-            # All results in one message; splitting them discourages parallel calls.
-            messages.append({'role': 'user', 'content': tool_results})
+                inputs.append({'type': 'function_call_output', 'call_id': call['call_id'],
+                               'output': json.dumps(output, default=str)})
             continue
 
-        answer = ''.join(b.text for b in response.content if b.type == 'text')
         results = [s['result'] for s in result.steps]
         # Numbers inside a verified quote are the filing's words, not a claim.
         untraced = untraced_numbers(strip_grounded(answer, results), results)
@@ -165,7 +182,7 @@ def run(question, client=None, model=None, max_steps=MAX_STEPS, on_step=None,
             result.drafts.append({'answer': answer, 'untraced': untraced, 'ungrounded': loose})
             notes = ([UNTRACED_NOTE.format(numbers=', '.join(untraced))] if untraced else []) \
                 + ([UNGROUNDED_NOTE.format(items='\n'.join(f'- {p}' for p in loose))] if loose else [])
-            messages.append({'role': 'user', 'content': REVISION_REQUEST.format(
+            inputs.append({'role': 'user', 'content': REVISION_REQUEST.format(
                 problems='\n\n'.join(notes))})
             continue
 

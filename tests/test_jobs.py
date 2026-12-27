@@ -80,7 +80,7 @@ def test_failed_run_is_not_retried(redis_, monkeypatch):
         raise RuntimeError('timeout')
     monkeypatch.setattr(agent, 'run', boom)
     jobs.ask('abc', 'Apple revenue?')
-    assert calls == ['Apple revenue?']       # a retry would pay for every Claude call again
+    assert calls == ['Apple revenue?']       # a retry would pay for every model call again
 
 
 def test_unknown_run_has_no_status(redis_):

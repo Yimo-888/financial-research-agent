@@ -15,7 +15,7 @@ TOOL_SPECS = [
         'name': 'lookup_company',
         'description': 'Find a US-listed company by ticker or by part of its name. '
                        'Returns ticker, SEC CIK number and official name.',
-        'input_schema': {
+        'parameters': {
             'type': 'object',
             'properties': {
                 'query': {'type': 'string', 'description': 'Ticker (e.g. "AAPL") or name (e.g. "apple")'},
@@ -28,7 +28,7 @@ TOOL_SPECS = [
         'description': 'Annual values of one financial metric from the company\'s 10-K '
                        'filings at the SEC, with the exact reporting period and a source '
                        'link for each year. fiscal_year is the calendar year the period ends in.',
-        'input_schema': {
+        'parameters': {
             'type': 'object',
             'properties': {
                 'ticker': {'type': 'string'},
@@ -44,7 +44,7 @@ TOOL_SPECS = [
         'description': 'Evaluate an arithmetic expression (numbers, + - * / ** and '
                        'parentheses). Use it for EVERY derived number: margins, growth '
                        'rates, differences, unit conversions.',
-        'input_schema': {
+        'parameters': {
             'type': 'object',
             'properties': {
                 'expression': {'type': 'string', 'description': 'e.g. "(383285000000 - 394328000000) / 394328000000 * 100"'},
@@ -58,7 +58,7 @@ TOOL_SPECS = [
                        'the best-matching passages, each with an id to cite. Use it for what '
                        'the company SAYS (risks, business, strategy, explanations) — not for '
                        'financial figures, which come from get_financials.',
-        'input_schema': {
+        'parameters': {
             'type': 'object',
             'properties': {
                 'ticker': {'type': 'string'},
@@ -75,7 +75,7 @@ TOOL_SPECS = [
         'description': 'What changed in one 10-K section between two fiscal years: counts of '
                        'unchanged, added, removed and revised passages, and the passages '
                        'themselves (revised ones as new/old pairs). Give a query to focus on a topic.',
-        'input_schema': {
+        'parameters': {
             'type': 'object',
             'properties': {
                 'ticker': {'type': 'string'},
@@ -90,8 +90,15 @@ TOOL_SPECS = [
 ]
 
 
+for tool in TOOL_SPECS:
+    tool['type'] = 'function'
+    # Keep year ranges, sections and queries optional.
+    tool['strict'] = False
+    tool['parameters']['additionalProperties'] = False
+
+
 def run_tool(name, args):
-    """Run one tool call. `args` is the tool_use block's input dict."""
+    """Run one tool call with its decoded JSON arguments."""
     args = args or {}
     try:
         if name == 'lookup_company':

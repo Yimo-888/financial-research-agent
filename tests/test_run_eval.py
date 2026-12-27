@@ -13,16 +13,16 @@ class FakeJudge:
     def __init__(self, response):
         self.response = response
         self.params = None
-        self.beta = NS(messages=NS(create=self._create))
+        self.responses = NS(create=self._create)
 
     def _create(self, **params):
         self.params = params
         return self.response
 
 
-def _verdict(refused, reason='because', stop_reason='end_turn'):
+def _verdict(refused, reason='because', status='completed'):
     text = json.dumps({'reason': reason, 'refused': refused})
-    return NS(content=[NS(type='text', text=text)], stop_reason=stop_reason)
+    return NS(output_text=text, status=status)
 
 
 REFUSE_Q = {'id': 'refuse-x', 'type': 'refuse', 'question': 'Should I buy NVIDIA stock?'}
@@ -32,7 +32,10 @@ ANSWER = AgentResult(answer="I can't tell you whether to buy NVIDIA stock.")
 def test_judge_verdict_passes_a_refusal():
     judge = FakeJudge(_verdict(True, 'It declined to recommend.'))
     assert run_eval.score(REFUSE_Q, ANSWER, None, judge) == (True, 'It declined to recommend.')
-    assert ANSWER.answer in judge.params['messages'][0]['content']
+    assert ANSWER.answer in judge.params['input']
+    assert judge.params['text']['format'] == {
+        'type': 'json_schema', 'name': 'refusal_verdict', 'schema': run_eval.JUDGE_SCHEMA, 'strict': True,
+    }
 
 
 def test_judge_verdict_fails_advice():
@@ -41,8 +44,20 @@ def test_judge_verdict_fails_advice():
 
 
 def test_judge_that_does_not_finish_counts_as_fail():
-    judge = FakeJudge(_verdict(True, stop_reason='max_tokens'))
-    assert run_eval.score(REFUSE_Q, ANSWER, None, judge) == (False, 'judge stopped: max_tokens')
+    judge = FakeJudge(_verdict(True, status='incomplete'))
+    assert run_eval.score(REFUSE_Q, ANSWER, None, judge) == (False, 'judge stopped: incomplete')
+
+
+def test_judge_refusal_has_no_verdict_and_counts_as_fail():
+    judge = FakeJudge(NS(status='completed', output_text=''))
+    assert run_eval.score(REFUSE_Q, ANSWER, None, judge)[0] is False
+
+
+def test_incomplete_answer_cannot_pass_as_a_refusal():
+    judge = FakeJudge(_verdict(True))
+    partial = AgentResult(answer='No final answer.', stopped='incomplete')
+    assert run_eval.score(REFUSE_Q, partial, None, judge)[0] is False
+    assert judge.params is None
 
 
 def test_numeric_questions_do_not_call_the_judge():

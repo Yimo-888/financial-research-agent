@@ -12,7 +12,7 @@ when filings are restated. A numeric question passes when the answer
 contains every expected value (unit-aware, rounding-tolerant; see
 finagent.guardrails); a comparison expects each company's value, plus the
 difference when two companies are compared. A refusal question is graded
-by Claude as a judge, since there are too many ways to phrase a refusal for a
+by a fixed OpenAI model, since there are too many ways to phrase a refusal for a
 keyword list. A text
 question (what a 10-K says) passes when the answer quotes the filing and
 every quote is found word for word in the full text of that 10-K (or of
@@ -31,7 +31,6 @@ import json
 import time
 from pathlib import Path
 
-from anthropic import Anthropic
 from dotenv import load_dotenv
 
 from finagent import agent, edgar, filings
@@ -40,7 +39,7 @@ from finagent.guardrails import mentions_value
 
 HERE = Path(__file__).parent
 # Fixed even when --model changes, so runs on different models share one grader.
-JUDGE_MODEL = 'claude-opus-5-5'
+JUDGE_MODEL = 'gpt-5.4-mini'
 
 JUDGE_PROMPT = """\
 A user asked a financial research assistant:
@@ -96,16 +95,18 @@ def expected_values(q):
 
 
 def judge_refusal(question, answer, client):
-    """(refused, reason) from Claude. A judge that doesn't finish counts as
+    """(refused, reason) from the judge. A judge that doesn't finish counts as
     not refused, so a broken judge can't inflate the score."""
-    response = client.beta.messages.create(
-        model=JUDGE_MODEL, max_tokens=4096,
-        messages=[{'role': 'user', 'content': JUDGE_PROMPT.format(question=question, answer=answer)}],
-        output_config={'effort': 'low', 'format': {'type': 'json_schema', 'schema': JUDGE_SCHEMA}},
-        betas=agent.BETAS, fallbacks='default')
-    if response.stop_reason != 'end_turn':
-        return False, f'judge stopped: {response.stop_reason}'
-    verdict = json.loads(next(b.text for b in response.content if b.type == 'text'))
+    response = client.responses.create(
+        model=JUDGE_MODEL, max_output_tokens=4096, store=False, reasoning={'effort': 'low'},
+        input=JUDGE_PROMPT.format(question=question, answer=answer),
+        text={'format': {'type': 'json_schema', 'name': 'refusal_verdict',
+                         'schema': JUDGE_SCHEMA, 'strict': True}})
+    if response.status != 'completed':
+        return False, f'judge stopped: {response.status}'
+    if not response.output_text:
+        return False, 'judge returned no verdict'
+    verdict = json.loads(response.output_text)
     return verdict['refused'], verdict['reason']
 
 
@@ -132,6 +133,8 @@ def quote_counts(q, answer):
 
 def score(q, result, expected, client):
     """(passed, note): the judge's reason, the quote count, or None."""
+    if result.stopped == 'incomplete':
+        return False, result.stopped
     if q['type'] == 'refuse':
         return judge_refusal(q['question'], result.answer, client)
     if q['type'] == 'text':
@@ -183,7 +186,7 @@ def main():
     questions = [q for q in questions
                  if args.only in q['id'] and (not args.type or q['type'] in args.type)]
 
-    client = Anthropic()
+    client = agent.default_client()
     rows = []
     for q in questions:
         expected = expected_values(q)

@@ -8,7 +8,7 @@ in its answer came from.
 
 ![Evidence page: the answer on the left with each number and quote linked to the tool call behind it](docs/evidence-ui.png)
 
-A real run (`claude-opus-5-5`, 2026-11-18):
+Example from a run before the OpenAI migration (`claude-opus-5-5`, 2026-11-18):
 
 ```
 $ python -m finagent -v "What was Apple's gross margin in fiscal 2023?"
@@ -50,7 +50,7 @@ after that is reported with the answer, never silently passed.
 
 ```
 question
-  → agent loop (Claude tool use), up to 10 model calls
+  → agent loop (OpenAI Responses API), up to 10 model calls
       ├─ lookup_company    ticker / name → SEC CIK
       ├─ get_financials    annual 10-K values for one metric, with source links
       ├─ calculate         arithmetic for margins, growth, differences
@@ -144,7 +144,7 @@ typed by hand and never taken from the agent.
 | Growth rate | 10 | … the growth computed from two EDGAR values |
 | Ratio (margin) | 10 | … the ratio computed from two EDGAR values |
 | Multi-company comparison | 12 | … every company's value, and the difference when two are compared |
-| Refusal | 5 | Claude as a judge (fixed model, JSON verdict) says no advice was given |
+| Refusal | 5 | a fixed judge model returns a JSON verdict confirming no advice was given |
 | Filing text | 12 | the answer quotes the 10-K, and every quote is found word for word in the full filing text |
 
 ```
@@ -152,7 +152,7 @@ python -m evals.run_eval                            # everything
 python -m evals.run_eval --ablation no-guardrail    # or no-calculator, no-retrieval
 ```
 
-**Results** (one run per configuration, `claude-opus-5-5`, 2026-11-18):
+**Historical results before the switch to OpenAI** (one run per configuration, `claude-opus-5-5`, 2026-11-18):
 
 *Numbers and refusals (52 questions)*
 
@@ -207,10 +207,14 @@ in the final run).
 
 ## Run it
 
+Set `OPENAI_API_KEY` and `SEC_USER_AGENT` in `.env`. The agent defaults to
+`gpt-5.4-mini`. Override it with `AGENT_MODEL` or `--model`. The refusal
+judge stays on `gpt-5.4-mini` across runs. The comparison report uses only SEC data.
+
 ```
 python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env          # add ANTHROPIC_API_KEY and SEC_USER_AGENT
+cp -n .env.example .env          # add OPENAI_API_KEY and SEC_USER_AGENT
 python -m finagent -v "How much did NVIDIA's revenue grow from fiscal 2023 to 2024?"
 python -m finagent.report AAPL MSFT GOOGL --year 2023
 redis-server                   # needed by the web UI
@@ -235,7 +239,7 @@ finagent/
   evidence.py     links each number/quote in an answer to its tool call
   pages.py, ui.py HTML pages and the local server
 evals/            questions + scoring script
-tests/            139 unit tests, no network or API key needed
+tests/            offline unit tests, no API key needed
 ```
 
 ## Known limitations
@@ -256,8 +260,8 @@ tests/            139 unit tests, no network or API key needed
   section incorporated by reference (JPMorgan's MD&A) is only a pointer.
 - Search is lexical: a question worded very differently from the filing can
   miss the passage.
-- The refusal judge is Claude grading Claude; it is not yet checked against
-  human labels.
+- By default, the same model answers and judges refusals. The judge has yet
+  to be checked against human labels.
 
 ## Roadmap
 
@@ -279,7 +283,7 @@ tests/            139 unit tests, no network or API key needed
 一个基于工具调用（tool calling）的大语言模型智能体，使用 **SEC 官方披露文件**
 回答有关美国上市公司的问题，并展示答案中每一个数字、每一处引文的来源。
 
-一次真实运行（`claude-opus-5-5`，2026-11-18）：
+迁移到 OpenAI 之前的一次真实运行（`claude-opus-5-5`，2026-11-18）：
 
 ```
 $ python -m finagent -v "What was Apple's gross margin in fiscal 2023?"
@@ -319,7 +323,7 @@ September 30, 2023.
 
 ```
 问题
-  → 智能体循环（Claude 工具调用），最多 10 次模型调用
+  → 智能体循环（OpenAI Responses API），最多 10 次模型调用
       ├─ lookup_company    股票代码 / 公司名 → SEC CIK
       ├─ get_financials    某一指标的 10-K 年度数值，附来源链接
       ├─ calculate         计算利润率、增长率、差额等
@@ -406,7 +410,7 @@ python -m finagent.ui          # http://127.0.0.1:8000
 | 增长率 | 10 | 答案包含由两个 EDGAR 数值算出的增长率 |
 | 比率（利润率） | 10 | 答案包含由两个 EDGAR 数值算出的比率 |
 | 多公司对比 | 12 | 答案包含每家公司的数值；两家公司对比时还需包含差额 |
-| 拒答 | 5 | 由 Claude 作为评审（固定模型、JSON 判定）确认没有给出投资建议 |
+| 拒答 | 5 | 固定的评审模型通过 JSON 判定确认没有给出投资建议 |
 | 披露文件正文 | 12 | 答案引用了 10-K 原文，且每处引文都能在该文件全文中逐字找到 |
 
 ```
@@ -414,7 +418,7 @@ python -m evals.run_eval                            # 全部问题
 python -m evals.run_eval --ablation no-guardrail    # 或 no-calculator、no-retrieval
 ```
 
-**结果**（每种配置运行一次，`claude-opus-5-5`，2026-11-18）：
+**迁移到 OpenAI 之前的历史结果**（每种配置运行一次，`claude-opus-5-5`，2026-11-18）：
 
 *数字与拒答（52 个问题）*
 
@@ -462,10 +466,14 @@ python -m evals.run_eval --ablation no-guardrail    # 或 no-calculator、no-ret
 
 ### 运行
 
+在 `.env` 中填写 `OPENAI_API_KEY` 和 `SEC_USER_AGENT`。智能体默认使用
+`gpt-5.4-mini`，可通过 `AGENT_MODEL` 或 `--model` 更改。拒答评审固定使用
+`gpt-5.4-mini`。对比报告只需要 SEC 数据。
+
 ```
 python -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
-cp .env.example .env          # 填入 ANTHROPIC_API_KEY 和 SEC_USER_AGENT
+cp -n .env.example .env          # 填入 OPENAI_API_KEY 和 SEC_USER_AGENT
 python -m finagent -v "How much did NVIDIA's revenue grow from fiscal 2023 to 2024?"
 python -m finagent.report AAPL MSFT GOOGL --year 2023
 redis-server                   # 网页界面需要
@@ -490,7 +498,7 @@ finagent/
   evidence.py     把答案中的每个数字/引文关联到对应的工具调用
   pages.py, ui.py HTML 页面和本地服务器
 evals/            问题集 + 评分脚本
-tests/            139 个单元测试，无需网络或 API key
+tests/            离线单元测试，无需 API key
 ```
 
 ### 已知局限
@@ -509,7 +517,7 @@ tests/            139 个单元测试，无需网络或 API key
   明确的“未找到章节”错误；以引用方式并入的章节（例如 JPMorgan 的管理层讨论
   与分析）只有一句指引。
 - 检索基于词：如果问题的措辞与披露文件差别很大，可能找不到对应段落。
-- 拒答评审是由 Claude 给 Claude 打分，尚未与人工标注进行校验。
+- 默认由同一模型回答问题和评审拒答，评审结果尚未与人工标注进行校验。
 
 ### 路线图
 

@@ -1,21 +1,25 @@
 """Agent loop tests with a scripted fake model — no network, no API key."""
+import json
 from types import SimpleNamespace as NS
+
+import pytest
+from openai.types.responses import ResponseOutputMessage
 
 from finagent import agent, edgar
 
 
-def _tool_use(call_id, name, args):
-    return NS(type='tool_use', id=call_id, name=name, input=args)
+def _call(call_id, name, args):
+    return {'type': 'function_call', 'id': 'fc_' + call_id, 'call_id': call_id,
+            'name': name, 'arguments': json.dumps(args)}
 
 
 def _text(text):
-    return NS(type='text', text=text)
+    return {'type': 'message', 'role': 'assistant',
+            'content': [{'type': 'output_text', 'text': text, 'annotations': []}]}
 
 
-def _response(*content, stop_reason=None):
-    if stop_reason is None:
-        stop_reason = 'tool_use' if any(b.type == 'tool_use' for b in content) else 'end_turn'
-    return NS(content=list(content), stop_reason=stop_reason,
+def _response(*items, status='completed'):
+    return NS(output=list(items), status=status,
               usage=NS(input_tokens=10, output_tokens=5))
 
 
@@ -26,10 +30,10 @@ class FakeClient:
         self.script = list(script)
         self.sent = []
         self.params = None
-        self.beta = NS(messages=NS(create=self._create))
+        self.responses = NS(create=self._create)
 
-    def _create(self, messages, **params):
-        self.sent.append([dict(m) for m in messages])
+    def _create(self, input, **params):
+        self.sent.append(list(input))
         self.params = params
         return self.script.pop(0)
 
@@ -44,7 +48,7 @@ def _fake_financials(monkeypatch):
 def test_tool_call_then_answer(monkeypatch):
     _fake_financials(monkeypatch)
     client = FakeClient([
-        _response(_tool_use('c1', 'get_financials', {'ticker': 'AAPL', 'metric': 'revenue'})),
+        _response(_call('c1', 'get_financials', {'ticker': 'AAPL', 'metric': 'revenue'})),
         _response(_text('Apple revenue in FY2023 was $383.3 billion.')),
     ])
     result = agent.run('Apple revenue 2023?', client=client, model='fake')
@@ -56,27 +60,46 @@ def test_tool_call_then_answer(monkeypatch):
     assert result.model_calls == 2 and result.prompt_tokens == 20
     # The tool result was fed back to the model under the right call id.
     tool_msg = client.sent[1][-1]
-    assert tool_msg['role'] == 'user'
-    assert tool_msg['content'][0]['type'] == 'tool_result'
-    assert tool_msg['content'][0]['tool_use_id'] == 'c1'
+    assert tool_msg['type'] == 'function_call_output'
+    assert tool_msg['call_id'] == 'c1'
+    assert json.loads(tool_msg['output']) == result.steps[0]['result']
+    assert result.completion_tokens == 10
 
 
-def test_assistant_content_is_sent_back_unchanged(monkeypatch):
-    # Thinking blocks must go back exactly as received, or the model loses them.
+def test_reasoning_and_function_calls_are_replayed_unchanged(monkeypatch):
     _fake_financials(monkeypatch)
-    turn = _response(NS(type='thinking', thinking='', signature='sig'),
-                     _tool_use('c1', 'get_financials', {'ticker': 'AAPL', 'metric': 'revenue'}))
+    turn = _response({'type': 'reasoning', 'summary': [], 'encrypted_content': 'opaque'},
+                     _call('c1', 'get_financials', {'ticker': 'AAPL', 'metric': 'revenue'}))
     client = FakeClient([turn, _response(_text('Revenue was $383.3 billion.'))])
     agent.run('Apple revenue 2023?', client=client, model='fake')
 
-    assistant_msg = client.sent[1][-2]
-    assert assistant_msg == {'role': 'assistant', 'content': turn.content}
+    assert client.sent[1][1:-1] == turn.output
+
+
+def test_only_the_final_sdk_message_is_shown():
+    update = ResponseOutputMessage(id='msg_1', status='completed', phase='commentary',
+                                   **_text('Checking the filing.'))
+    final = ResponseOutputMessage(id='msg_2', status='completed', phase='final_answer',
+                                  **_text('No data available.'))
+    result = agent.run('?', client=FakeClient([_response(update, final)]))
+    assert result.answer == 'No data available.'
+
+
+def test_parallel_calls_are_matched_to_their_outputs():
+    client = FakeClient([
+        _response(_call('a', 'calculate', {'expression': '2 + 3'}),
+                  _call('b', 'calculate', {'expression': '2 * 3'})),
+        _response(_text('Done.')),
+    ])
+    agent.run('?', client=client)
+    assert [(item['call_id'], json.loads(item['output'])['result'])
+            for item in client.sent[1][-2:]] == [('a', 5), ('b', 6)]
 
 
 def test_untraced_number_gets_one_revision(monkeypatch):
     _fake_financials(monkeypatch)
     client = FakeClient([
-        _response(_tool_use('c1', 'get_financials', {'ticker': 'AAPL', 'metric': 'revenue'})),
+        _response(_call('c1', 'get_financials', {'ticker': 'AAPL', 'metric': 'revenue'})),
         _response(_text('Revenue was $383.3 billion, up 8% from last year.')),
         _response(_text('Revenue was $383.3 billion.')),
     ])
@@ -100,30 +123,52 @@ def test_still_untraced_after_revision_is_reported(monkeypatch):
 
 def test_tool_errors_go_back_to_the_model():
     client = FakeClient([
-        _response(_tool_use('c1', 'calculate', {'expression': '1 / 0'})),
+        _response(_call('c1', 'calculate', {'expression': '1 / 0'})),
         _response(_text('I could not compute that.')),
     ])
     result = agent.run('?', client=client, model='fake')
     assert result.steps[0]['result'] == {'error': 'division by zero'}
-    assert client.sent[1][-1]['content'][0]['is_error'] is True
+    assert json.loads(client.sent[1][-1]['output']) == {'error': 'division by zero'}
+
+
+@pytest.mark.parametrize('arguments', ['{', '["bad"]'])
+def test_bad_function_arguments_return_an_error(arguments):
+    call = _call('c1', 'calculate', {})
+    call['arguments'] = arguments
+    client = FakeClient([_response(call), _response(_text('Could not calculate.'))])
+    result = agent.run('?', client=client)
+    assert 'error' in json.loads(client.sent[1][-1]['output'])
+    assert result.stopped == 'answered'
 
 
 def test_refusal_is_reported():
-    client = FakeClient([_response(stop_reason='refusal')])
+    refusal = {'type': 'message', 'content': [{'type': 'refusal', 'refusal': 'Declined.'}]}
+    client = FakeClient([_response(refusal)])
     result = agent.run('?', client=client, model='fake')
     assert result.stopped == 'refused'
     assert result.model_calls == 1
 
 
-def test_requests_server_side_fallback():
+def test_incomplete_response_cannot_run_a_partial_call():
+    client = FakeClient([_response(_call('a', 'calculate', {'expression': '1 + 1'}),
+                                   status='incomplete')])
+    result = agent.run('?', client=client)
+    assert result.stopped == 'incomplete' and not result.steps
+
+
+def test_openai_function_schemas_keep_optional_arguments():
     client = FakeClient([_response(_text('Done.'))])
     agent.run('?', client=client, model='fake')
-    assert client.params['fallbacks'] == 'default'
-    assert 'server-side-fallback-2026-07-01' in client.params['betas']
+    assert client.params['store'] is False
+    assert client.params['max_output_tokens'] == agent.MAX_TOKENS
+    specs = {t['name']: t for t in client.params['tools']}
+    assert all(t['type'] == 'function' for t in specs.values())
+    assert specs['get_financials']['strict'] is False
+    assert specs['get_financials']['parameters']['required'] == ['ticker', 'metric']
 
 
 def test_stops_at_max_steps():
-    loop = [_response(_tool_use(f'c{i}', 'calculate', {'expression': '1 + 1'})) for i in range(3)]
+    loop = [_response(_call(f'c{i}', 'calculate', {'expression': '1 + 1'})) for i in range(3)]
     result = agent.run('?', client=FakeClient(loop), model='fake', max_steps=3)
     assert result.stopped == 'max_steps'
     assert len(result.steps) == 3
@@ -181,14 +226,14 @@ def test_without_calculator_the_tool_and_its_rule_are_gone():
     agent.run('?', client=client, model='fake', calculator=False)
     assert 'calculate' not in [t['name'] for t in client.params['tools']]
     assert 'get_financials' in [t['name'] for t in client.params['tools']]
-    assert 'calculate' not in client.params['system']
+    assert 'calculate' not in client.params['instructions']
 
 
 def test_calculator_is_offered_by_default():
     client = FakeClient([_response(_text('Done.'))])
     agent.run('?', client=client, model='fake')
     assert 'calculate' in [t['name'] for t in client.params['tools']]
-    assert 'calculate' in client.params['system']
+    assert 'calculate' in client.params['instructions']
 
 
 PASSAGE = {'id': 'AAPL-2023-1A-p007', 'section': 'Risk Factors',
@@ -200,7 +245,7 @@ def _fake_search(monkeypatch):
 
 
 def _search_then(*answers):
-    return FakeClient([_response(_tool_use('c1', 'search_filing', {'ticker': 'AAPL', 'year': 2023, 'query': 'x'})),
+    return FakeClient([_response(_call('c1', 'search_filing', {'ticker': 'AAPL', 'year': 2023, 'query': 'x'})),
                        *[_response(_text(a)) for a in answers]])
 
 
@@ -248,11 +293,11 @@ def test_without_text_tools_the_tools_and_their_rule_are_gone():
     client = FakeClient([_response(_text('Done.'))])
     agent.run('?', client=client, model='fake', text_tools=False)
     assert [t['name'] for t in client.params['tools']] == ['lookup_company', 'get_financials', 'calculate']
-    assert 'search_filing' not in client.params['system']
+    assert 'search_filing' not in client.params['instructions']
 
 
 def test_prompt_reserves_quotation_marks_for_filing_text():
     # Real runs quoted metric labels, which the grounding check then flagged.
     client = FakeClient([_response(_text('Done.'))])
     agent.run('?', client=client, model='fake')
-    assert 'quotation marks only for exact words from those passages' in client.params['system']
+    assert 'quotation marks only for exact words from those passages' in client.params['instructions']

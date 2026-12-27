@@ -8,7 +8,7 @@ run id, so an evidence page can be opened again after it finished.
     redis-server
     celery -A finagent.jobs worker --concurrency=4
 
---concurrency is how many agent runs, and so Claude calls, run at once.
+--concurrency limits how many agent runs can call OpenAI at once.
 """
 import json
 import os
@@ -62,7 +62,7 @@ def submit(question):
 
 
 # No automatic retry: a retry would run the whole agent again and pay for
-# every Claude call a second time. Tools already return errors instead of raising.
+# every model call a second time. Tools already return errors instead of raising.
 @app.task(name='finagent.ask', soft_time_limit=540, time_limit=600)
 def ask(run_id, question):
     _save(run_id, {'status': 'running'})
